@@ -2,11 +2,11 @@
 
 Sistema web de controle de frequência, monitoramento de jornada e administração remota de infraestrutura desenvolvido para a **Oficina de Software e Hardware - Projeto Engine**, projeto de extensão acadêmica do curso de Análise e Desenvolvimento de Sistemas (ADS) no **Centro Universitário IESB Oeste**.
 
-A aplicação opera continuamente em ambiente de produção no domínio [engine.lat](https://engine.lat), provendo à equipe autogestão de carga horária, relatórios consolidados para validação de atividades complementares e ferramentas embutidas de gerenciamento de servidores.
+A aplicação opera continuamente em ambiente de produção no domínio [engine.hex.lat](https://engine.hex.lat), provendo à equipe autogestão de carga horária, relatórios consolidados para validação de atividades complementares e ferramentas embutidas de gerenciamento de servidores.
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                       ARQUITETURA DO SISTEMA • ENGINE.LAT                   │
+│                     ARQUITETURA DO SISTEMA • ENGINE.HEX.LAT                 │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        │
                               [ HTTPS / Porta 443 ]
