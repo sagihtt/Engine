@@ -1,15 +1,24 @@
+const crypto = require("crypto");
 const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const express = require("express");
 const fs = require("fs");
 const app = express();
+app.disable("x-powered-by");
 
 app.use(express.text({ limit: "10mb" }));
 
 const API_KEY = process.env.API_KEY;
 if (!API_KEY) {
   throw new Error("API_KEY ausente no .env");
+}
+
+function chavesIguais(a, b) {
+  const bufA = Buffer.from(String(a));
+  const bufB = Buffer.from(String(b));
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 app.post("/get", (req, res) => {
@@ -21,7 +30,7 @@ app.post("/get", (req, res) => {
 
   const hashRecebido = keys[0];
 
-  if (hashRecebido !== API_KEY) {
+  if (!chavesIguais(hashRecebido, API_KEY)) {
     return res.status(401).send("Chave inválida");
   }
   if (!req.body) {
@@ -47,6 +56,6 @@ app.post("/get", (req, res) => {
   );
 });
 
-app.listen(3001, () => {
-  console.log("API - Google Script | Online na porta 3001");
+app.listen(3001, "127.0.0.1", () => {
+  console.log("API - Google Script | Online em http://127.0.0.1:3001");
 });

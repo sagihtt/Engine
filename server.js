@@ -2,6 +2,8 @@
 // Engine Labs - Servidor Node/Express V4.6 (Original Style)
 // ==========================================================
 
+import "dotenv/config";
+import crypto from "crypto";
 import express from "express";
 import session from "express-session";
 import fs from "fs";
@@ -14,8 +16,20 @@ import { Server } from "socket.io";
 import { Client } from "ssh2";
 
 const app = express();
-const PORT = 3000;
-const secretKey = '8QNZ^0rp2CxpiwWn5,L%'; // Chave Fixa
+app.disable("x-powered-by");
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || "127.0.0.1";
+const isProduction = process.env.NODE_ENV === "production";
+const secretKey = process.env.SESSION_SECRET || (isProduction ? "" : crypto.randomBytes(32).toString("hex"));
+if (!secretKey) {
+    throw new Error("SESSION_SECRET obrigatorio em ambiente de producao.");
+}
+const allowedSshHosts = new Set(
+    (process.env.SSH_ALLOWED_HOSTS || "127.0.0.1,localhost")
+        .split(",")
+        .map((h) => h.trim())
+        .filter(Boolean)
+);
 
 // ==========================================================
 // 1. CONFIGURAÇÕES E MIDDLEWARES
@@ -24,22 +38,25 @@ const secretKey = '8QNZ^0rp2CxpiwWn5,L%'; // Chave Fixa
 // A CORREÇÃO MÁGICA PARA NGINX/HTTPS:
 app.set('trust proxy', 1); 
 
-app.use(cors());
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+if (process.env.CORS_ORIGIN) {
+    app.use(cors({ origin: process.env.CORS_ORIGIN, credentials: true }));
+}
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ limit: '5mb', extended: true }));
 
 // Configuração da Sessão
-app.use(session({
+const sessionMiddleware = session({
     secret: secretKey, 
     resave: false,
     saveUninitialized: false,
     cookie: { 
-        secure: false, 
+        secure: isProduction, 
         maxAge: 1000 * 60 * 60 * 24, // 24 horas
         httpOnly: true,
         sameSite: 'lax'
     }
-}));
+});
+app.use(sessionMiddleware);
 
 // --- DEBUG: Middleware para ver se a sessão existe ---
 app.use((req, res, next) => {
@@ -160,7 +177,12 @@ app.get('/logout', (req, res) => {
 
 // --- Rota Mudar Senha ---
 app.post("/api/mudar_senha", (req, res) => {
-    const { matricula, senhaAtual, novaSenha } = req.body;
+    if (!req.session.user) {
+        return res.status(401).json({ success: false, message: 'Acesso negado. Faça login.' });
+    }
+
+    const matricula = req.session.user.matricula;
+    const { senhaAtual, novaSenha } = req.body;
 
     if (!novaSenha || novaSenha.trim() === "") {
         return res.json({ success: false, message: 'Erro: A nova senha não foi recebida.' });
@@ -286,9 +308,16 @@ function lerPerfis() {
 
 // Rota: Salvar Perfil
 app.post("/api/salvar_perfil", (req, res) => {
-    const { matricula, nickname, avatar, cleanMode } = req.body;
+    if (!req.session.user) {
+        return res.status(401).json({ success: false, message: "Acesso negado. Faça login." });
+    }
 
-    if (!matricula) return res.json({ success: false, message: "Matrícula necessária" });
+    const matricula = String(req.session.user.matricula || "").trim();
+    const { nickname, avatar, cleanMode } = req.body;
+
+    if (!matricula || matricula === "__proto__" || matricula === "constructor" || matricula === "prototype") {
+        return res.status(400).json({ success: false, message: "Matrícula inválida" });
+    }
 
     const perfis = lerPerfis();
     
@@ -304,11 +333,18 @@ app.post("/api/salvar_perfil", (req, res) => {
 
 // Rota: Obter Perfil (MODIFICADA PARA RETORNAR STATUS 2FA)
 app.get("/api/perfil/:matricula", (req, res) => {
+    if (!req.session.user) {
+        return res.status(401).json({ success: false, message: "Acesso negado. Faça login." });
+    }
+
     const { matricula } = req.params;
+    if (matricula === "__proto__" || matricula === "constructor" || matricula === "prototype") {
+        return res.status(400).json({ success: false, message: "Matrícula inválida" });
+    }
     
     // 1. Pega dados visuais
     const perfis = lerPerfis();
-    const dadosPerfil = perfis[matricula] || {};
+    const dadosPerfil = Object.prototype.hasOwnProperty.call(perfis, matricula) ? perfis[matricula] : {};
 
     // 2. Pega dados de segurança (2FA) do users.json
     let tem2FA = false;
@@ -393,29 +429,42 @@ app.post('/api/salvar_2fa', (req, res) => {
 
 const httpServer = createServer(app);
 const io = new Server(httpServer);
+io.engine.use(sessionMiddleware);
+
+io.use((socket, next) => {
+    if (!socket.request.session || !socket.request.session.user) {
+        return next(new Error("Acesso negado: sessao nao autenticada."));
+    }
+    return next();
+});
 
 io.on("connection", (socket) => {
-    console.log("Socket conectado. Aguardando credenciais SSH...");
+    const sessionUser = socket.request.session.user;
+    console.log(`Socket autenticado (${sessionUser.matricula}). Aguardando credenciais SSH...`);
     let sshConn = null;
     let streamRef = null;
 
     socket.on("ssh-login", (credentials) => {
-        const { username, password, host, port, token, matriculaWeb } = credentials;
+        const { username, password, host, port, token } = credentials || {};
+        const matriculaWeb = sessionUser.matricula;
+        const targetHost = (host || '127.0.0.1').trim();
+        const targetPort = Number(port || 22);
 
-        // --- VALIDAÇÃO DE 2FA (AQUI É O SEGREDO) ---
+        if (!allowedSshHosts.has(targetHost)) {
+            return socket.emit('ssh-status', { status: 'error', message: 'Host SSH não permitido pela política do servidor.' });
+        }
+
+        // --- VALIDAÇÃO DE 2FA (USUÁRIO DA SESSÃO AUTENTICADA) ---
         if (fs.existsSync(usersJsonPath)) {
             try {
                 const users = JSON.parse(fs.readFileSync(usersJsonPath, 'utf8'));
-                // Verifica o usuário WEB (quem está logado no site)
                 const webUser = users.find(u => u.matricula === matriculaWeb || u.id === matriculaWeb);
                 
                 if (webUser && webUser.twoFactorEnabled && webUser.twoFactorSecret) {
-                    // Se o usuário tem 2FA ativado, exigimos o token
                     if (!token) {
-                        return socket.emit('ssh-status', { status: 'error', message: '🔒 Segurança 2FA: Digite o código do autenticador.' });
+                        return socket.emit('ssh-status', { status: 'error', message: 'Segurança 2FA: digite o código do autenticador.' });
                     }
 
-                    // Valida o token
                     const totp = new OTPAuth.TOTP({
                         algorithm: "SHA1", digits: 6, period: 30,
                         secret: OTPAuth.Secret.fromBase32(webUser.twoFactorSecret)
@@ -423,7 +472,7 @@ io.on("connection", (socket) => {
                     
                     const delta = totp.validate({ token: token, window: 1 });
                     if (delta === null) {
-                        return socket.emit('ssh-status', { status: 'error', message: '❌ Código 2FA incorreto ou expirado.' });
+                        return socket.emit('ssh-status', { status: 'error', message: 'Código 2FA incorreto ou expirado.' });
                     }
                     console.log(`2FA Validado com sucesso para ${matriculaWeb}`);
                 }
@@ -434,18 +483,15 @@ io.on("connection", (socket) => {
         sshConn = new Client();
 
         sshConn.on('ready', () => {
-            console.log(`SSH Conectado: ${username}@${host || 'localhost'}`);
+            console.log(`SSH Conectado: ${username}@${targetHost}`);
             socket.emit('ssh-status', { status: 'connected', message: 'Conexão SSH estabelecida!' });
 
-            // --- AQUI ESTÁ A CORREÇÃO DO NANO ---
-            // Definimos que somos um terminal 'xterm-256color'
             const termConfig = {
-                term: 'xterm-256color', // Isso avisa o Linux para limpar a tela ao sair do nano
+                term: 'xterm-256color',
                 rows: 24,
                 cols: 80
             };
 
-            // Passamos a configuração aqui antes do callback
             sshConn.shell(termConfig, (err, stream) => {
                 if (err) return socket.emit('ssh-status', { status: 'error', message: 'Erro ao abrir shell: ' + err.message });
                 
@@ -473,14 +519,10 @@ io.on("connection", (socket) => {
 
         try {
             sshConn.connect({
-                host: host || '127.0.0.1',
-                port: port || 22,
+                host: targetHost,
+                port: targetPort,
                 username: username,
-                password: password,
-                algorithms: {
-                    kex: ['diffie-hellman-group1-sha1', 'ecdh-sha2-nistp256', 'diffie-hellman-group-exchange-sha256', 'diffie-hellman-group14-sha1'],
-                    cipher: ['aes128-ctr', 'aes192-ctr', 'aes256-ctr', 'aes128-gcm', 'aes128-cbc', '3des-cbc']
-                }
+                password: password
             });
         } catch (error) {
             socket.emit('ssh-status', { status: 'error', message: 'Erro de conexão: ' + error.message });
@@ -505,6 +547,6 @@ io.on("connection", (socket) => {
     });
 });
 
-httpServer.listen(PORT, () => {
-  console.log(`Servidor rodando em http://localhost:${PORT}`);
+httpServer.listen(PORT, HOST, () => {
+  console.log(`Servidor rodando em http://${HOST}:${PORT}`);
 });
