@@ -56,6 +56,7 @@ app.post("/get", (req, res) => {
   );
 });
 
-app.listen(3001, "127.0.0.1", () => {
-  console.log("API - Google Script | Online em http://127.0.0.1:3001");
+const HOST = process.env.HOST || "0.0.0.0";
+app.listen(3001, HOST, () => {
+  console.log(`API - Google Script | Online em http://${HOST}:3001`);
 });

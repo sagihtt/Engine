@@ -18,14 +18,14 @@ import { Client } from "ssh2";
 const app = express();
 app.disable("x-powered-by");
 const PORT = Number(process.env.PORT || 3000);
-const HOST = process.env.HOST || "127.0.0.1";
+const HOST = process.env.HOST || "0.0.0.0";
 const isProduction = process.env.NODE_ENV === "production";
 const secretKey = process.env.SESSION_SECRET || (isProduction ? "" : crypto.randomBytes(32).toString("hex"));
 if (!secretKey) {
     throw new Error("SESSION_SECRET obrigatorio em ambiente de producao.");
 }
 const allowedSshHosts = new Set(
-    (process.env.SSH_ALLOWED_HOSTS || "127.0.0.1,localhost")
+    (process.env.SSH_ALLOWED_HOSTS || "127.0.0.1,localhost,host.docker.internal")
         .split(",")
         .map((h) => h.trim())
         .filter(Boolean)
